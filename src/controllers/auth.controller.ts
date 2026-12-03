@@ -1,105 +1,110 @@
 /// <reference path="../types/express.d.ts" />
-import { Request, Response, NextFunction } from 'express';
-import { AuthService } from '../services/auth.service.js';
+import { Request, Response } from 'express';
 import { env } from '../config/env.js';
+import { ERROR_CODES, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants/messages.js';
+import {
+  LoginRequestDto,
+  RegisterRequestDto,
+  ResendOtpRequestDto,
+  VerifyOtpRequestDto,
+} from '../dtos/auth.dto.js';
+import { IAuthService } from '../interfaces/services/IAuthService.js';
+import { HttpStatusCode } from '../types/http.js';
+import { UnauthorizedError } from '../utils/app-error.js';
+import { asyncHandler } from '../utils/async-handler.js';
 
 export class AuthController {
-  public static async register(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await AuthService.register(req.body);
+  constructor(private readonly authService: IAuthService) {}
 
-      res.status(200).json({
-        status: 'success',
-        message: result.message,
-        data: {
-          email: result.email,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  public static async verifyOtp(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const { user, token } = await AuthService.verifyOtp(req.body);
-
-      res.cookie('token', token, {
-        httpOnly: true,
-        secure: env.NODE_ENV === 'production',
-        sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
-        maxAge: 2 * 60 * 60 * 1000,
-      });
-
-      res.status(200).json({
-        status: 'success',
-        message: 'Email verified successfully. Account activated.',
-        data: {
-          user,
-          token,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  public static async resendOtp(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const result = await AuthService.resendOtp(req.body);
-
-      res.status(200).json({
-        status: 'success',
-        message: result.message,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  public static async login(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const { user, token } = await AuthService.login(req.body);
-
-      res.cookie('token', token, {
-        httpOnly: true,
-        secure: env.NODE_ENV === 'production',
-        sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
-        maxAge: 2 * 60 * 60 * 1000,
-      });
-
-      res.status(200).json({
-        status: 'success',
-        message: 'Logged in successfully',
-        data: {
-          user,
-          token,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  public static async getMe(req: Request, res: Response): Promise<void> {
-    res.status(200).json({
-      status: 'success',
-      data: {
-        user: req.user,
-      },
-    });
-  }
-
-  public static async logout(_req: Request, res: Response): Promise<void> {
-    res.clearCookie('token', {
+  private getCookieOptions() {
+    return {
       httpOnly: true,
       secure: env.NODE_ENV === 'production',
-      sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
+      sameSite: (env.NODE_ENV === 'production' ? 'none' : 'lax') as 'none' | 'lax',
+    };
+  }
+
+  public register = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const result = await this.authService.register(req.body as RegisterRequestDto);
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      message: result.message,
+      data: {
+        email: result.email,
+      },
+    });
+  });
+
+  public verifyOtp = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const { user, token } = await this.authService.verifyOtp(req.body as VerifyOtpRequestDto);
+
+    res.cookie('token', token, {
+      ...this.getCookieOptions(),
+      maxAge: 2 * 60 * 60 * 1000,
     });
 
-    res.status(200).json({
+    res.status(HttpStatusCode.OK).json({
       status: 'success',
-      message: 'Logged out successfully',
+      message: SUCCESS_MESSAGES.EMAIL_VERIFIED,
+      data: {
+        user,
+        token,
+      },
     });
-  }
+  });
+
+  public resendOtp = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const result = await this.authService.resendOtp(req.body as ResendOtpRequestDto);
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      message: result.message,
+    });
+  });
+
+  public login = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const { user, token } = await this.authService.login(req.body as LoginRequestDto);
+
+    res.cookie('token', token, {
+      ...this.getCookieOptions(),
+      maxAge: 2 * 60 * 60 * 1000,
+    });
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      message: SUCCESS_MESSAGES.LOGIN_SUCCESS,
+      data: {
+        user,
+        token,
+      },
+    });
+  });
+
+  public getMe = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new UnauthorizedError(
+        ERROR_MESSAGES.AUTHENTICATION_REQUIRED,
+        ERROR_CODES.AUTHENTICATION_REQUIRED
+      );
+    }
+
+    const user = this.authService.getProfile(req.user);
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      data: {
+        user,
+      },
+    });
+  });
+
+  public logout = asyncHandler(async (_req: Request, res: Response): Promise<void> => {
+    res.clearCookie('token', this.getCookieOptions());
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      message: SUCCESS_MESSAGES.LOGOUT_SUCCESS,
+    });
+  });
 }

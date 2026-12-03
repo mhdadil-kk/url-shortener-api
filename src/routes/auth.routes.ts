@@ -1,20 +1,19 @@
 import { Router } from 'express';
-import { AuthController } from '../controllers/auth.controller.js';
-import { authenticate } from '../middleware/auth.js';
-import { validateRequest } from '../middleware/validate.js';
+import { authController, authenticate } from '../di/container.js';
 import {
-  registerSchema,
   loginSchema,
-  verifyOtpSchema,
+  registerSchema,
   resendOtpSchema,
-} from '../validators/auth.validator.js';
+  verifyOtpSchema,
+} from '../dtos/auth.dto.js';
+import { validateRequest } from '../middleware/validate.js';
 
 export const authRouter = Router();
 
-authRouter.post('/register', validateRequest(registerSchema), AuthController.register);
-authRouter.post('/verify-otp', validateRequest(verifyOtpSchema), AuthController.verifyOtp);
-authRouter.post('/resend-otp', validateRequest(resendOtpSchema), AuthController.resendOtp);
-authRouter.post('/login', validateRequest(loginSchema), AuthController.login);
+authRouter.post('/register', validateRequest(registerSchema), authController.register);
+authRouter.post('/verify-otp', validateRequest(verifyOtpSchema), authController.verifyOtp);
+authRouter.post('/resend-otp', validateRequest(resendOtpSchema), authController.resendOtp);
+authRouter.post('/login', validateRequest(loginSchema), authController.login);
 
-authRouter.get('/me', authenticate, AuthController.getMe);
-authRouter.post('/logout', authenticate, AuthController.logout);
+authRouter.get('/me', authenticate, authController.getMe);
+authRouter.post('/logout', authenticate, authController.logout);

@@ -40,7 +40,29 @@ export const resendOtpSchema = z.object({
     .transform((val) => val.trim().toLowerCase()),
 });
 
-export type RegisterInput = z.infer<typeof registerSchema>;
-export type LoginInput = z.infer<typeof loginSchema>;
-export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
-export type ResendOtpInput = z.infer<typeof resendOtpSchema>;
+export type RegisterRequestDto = z.infer<typeof registerSchema>;
+export type LoginRequestDto = z.infer<typeof loginSchema>;
+export type VerifyOtpRequestDto = z.infer<typeof verifyOtpSchema>;
+export type ResendOtpRequestDto = z.infer<typeof resendOtpSchema>;
+
+export interface UserResponseDto {
+  _id: string;
+  email: string;
+  isVerified: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RegisterResponseDto {
+  email: string;
+  message: string;
+}
+
+export interface AuthResponseDto {
+  user: UserResponseDto;
+  token: string;
+}
+
+export interface ResendOtpResponseDto {
+  message: string;
+}

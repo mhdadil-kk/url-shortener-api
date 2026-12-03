@@ -1,112 +1,108 @@
 /// <reference path="../types/express.d.ts" />
-import { Request, Response, NextFunction } from 'express';
-import { UrlService } from '../services/url.service.js';
-import { AppError } from '../utils/app-error.js';
+import { Request, Response } from 'express';
+import { ERROR_CODES, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants/messages.js';
+import { CreateUrlRequestDto } from '../dtos/url.dto.js';
+import { IUrlService } from '../interfaces/services/IUrlService.js';
+import { HttpStatusCode } from '../types/http.js';
+import { BadRequestError, UnauthorizedError } from '../utils/app-error.js';
+import { asyncHandler } from '../utils/async-handler.js';
 
 export class UrlController {
-  public static async createUrl(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      if (!req.user) {
-        throw new AppError('Authentication required', 401);
-      }
+  constructor(private readonly urlService: IUrlService) {}
 
-      const { originalUrl } = req.body;
-      const url = await UrlService.createUrl(originalUrl, req.user._id);
-
-      res.status(201).json({
-        status: 'success',
-        message: 'Short URL created successfully',
-        data: {
-          url,
-        },
-      });
-    } catch (error) {
-      next(error);
+  public createUrl = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new UnauthorizedError(
+        ERROR_MESSAGES.AUTHENTICATION_REQUIRED,
+        ERROR_CODES.AUTHENTICATION_REQUIRED
+      );
     }
-  }
 
-  public static async getUserUrls(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      if (!req.user) {
-        throw new AppError('Authentication required', 401);
-      }
+    const url = await this.urlService.createUrl(req.body as CreateUrlRequestDto, req.user.id);
 
-      const urls = await UrlService.getUserUrls(req.user._id);
+    res.status(HttpStatusCode.CREATED).json({
+      status: 'success',
+      message: SUCCESS_MESSAGES.URL_CREATED,
+      data: {
+        url,
+      },
+    });
+  });
 
-      res.status(200).json({
-        status: 'success',
-        results: urls.length,
-        data: {
-          urls,
-        },
-      });
-    } catch (error) {
-      next(error);
+  public getUserUrls = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new UnauthorizedError(
+        ERROR_MESSAGES.AUTHENTICATION_REQUIRED,
+        ERROR_CODES.AUTHENTICATION_REQUIRED
+      );
     }
-  }
 
-  public static async getUrlById(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      if (!req.user) {
-        throw new AppError('Authentication required', 401);
-      }
+    const urls = await this.urlService.getUserUrls(req.user.id);
 
-      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      if (!id) {
-        throw new AppError('URL ID is required', 400);
-      }
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      results: urls.length,
+      data: {
+        urls,
+      },
+    });
+  });
 
-      const url = await UrlService.getUrlById(id, req.user._id);
-
-      res.status(200).json({
-        status: 'success',
-        data: {
-          url,
-        },
-      });
-    } catch (error) {
-      next(error);
+  public getUrlById = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new UnauthorizedError(
+        ERROR_MESSAGES.AUTHENTICATION_REQUIRED,
+        ERROR_CODES.AUTHENTICATION_REQUIRED
+      );
     }
-  }
 
-  public static async deleteUrl(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      if (!req.user) {
-        throw new AppError('Authentication required', 401);
-      }
-
-      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      if (!id) {
-        throw new AppError('URL ID is required', 400);
-      }
-
-      await UrlService.deleteUrl(id, req.user._id);
-
-      res.status(200).json({
-        status: 'success',
-        message: 'URL deleted successfully',
-      });
-    } catch (error) {
-      next(error);
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!id) {
+      throw new BadRequestError(ERROR_MESSAGES.URL_ID_REQUIRED);
     }
-  }
 
-  public static async redirectUrl(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const shortCode = Array.isArray(req.params.shortCode)
-        ? req.params.shortCode[0]
-        : req.params.shortCode;
+    const url = await this.urlService.getUrlById(id, req.user.id);
 
-      if (!shortCode) {
-        throw new AppError('Short code is required', 400);
-      }
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      data: {
+        url,
+      },
+    });
+  });
 
-      const originalUrl = await UrlService.getOriginalUrlAndTrackClick(shortCode);
-
-      
-      res.redirect(302, originalUrl);
-    } catch (error) {
-      next(error);
+  public deleteUrl = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new UnauthorizedError(
+        ERROR_MESSAGES.AUTHENTICATION_REQUIRED,
+        ERROR_CODES.AUTHENTICATION_REQUIRED
+      );
     }
-  }
+
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!id) {
+      throw new BadRequestError(ERROR_MESSAGES.URL_ID_REQUIRED);
+    }
+
+    await this.urlService.deleteUrl(id, req.user.id);
+
+    res.status(HttpStatusCode.OK).json({
+      status: 'success',
+      message: SUCCESS_MESSAGES.URL_DELETED,
+    });
+  });
+
+  public redirectUrl = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+    const shortCode = Array.isArray(req.params.shortCode)
+      ? req.params.shortCode[0]
+      : req.params.shortCode;
+
+    if (!shortCode) {
+      throw new BadRequestError(ERROR_MESSAGES.SHORT_CODE_REQUIRED);
+    }
+
+    const originalUrl = await this.urlService.getOriginalUrlAndTrackClick(shortCode);
+
+    res.redirect(302, originalUrl);
+  });
 }

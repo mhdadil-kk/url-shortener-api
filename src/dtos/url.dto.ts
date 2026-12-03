@@ -20,4 +20,14 @@ export const createUrlSchema = z.object({
     ),
 });
 
-export type CreateUrlInput = z.infer<typeof createUrlSchema>;
+export type CreateUrlRequestDto = z.infer<typeof createUrlSchema>;
+
+export interface UrlResponseDto {
+  _id: string;
+  originalUrl: string;
+  shortCode: string;
+  clicks: number;
+  userId: string;
+  createdAt: string;
+  updatedAt: string;
+}

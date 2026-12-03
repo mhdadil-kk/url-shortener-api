@@ -1,32 +1,55 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { User, IUserDocument } from '../models/user.model.js';
-import { Otp } from '../models/otp.model.js';
-import { RegisterInput, LoginInput, VerifyOtpInput, ResendOtpInput } from '../validators/auth.validator.js';
-import { AppError } from '../utils/app-error.js';
+import { ERROR_CODES, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants/messages.js';
+import {
+  AuthResponseDto,
+  LoginRequestDto,
+  RegisterRequestDto,
+  RegisterResponseDto,
+  ResendOtpRequestDto,
+  ResendOtpResponseDto,
+  UserResponseDto,
+  VerifyOtpRequestDto,
+} from '../dtos/auth.dto.js';
+import { IOtpRepository } from '../interfaces/repositories/IOtpRepository.js';
+import { IUserRepository } from '../interfaces/repositories/IUserRepository.js';
+import { IAuthService } from '../interfaces/services/IAuthService.js';
+import { IEmailService } from '../interfaces/services/IEmailService.js';
+import { UserMapper } from '../mappers/user.mapper.js';
+import { UserEntity } from '../types/user.types.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  TooManyRequestsError,
+  UnauthorizedError,
+} from '../utils/app-error.js';
 import { signToken } from '../utils/token.js';
-import { EmailService } from './email.service.js';
 
-export class AuthService {
+export class AuthService implements IAuthService {
   private static readonly SALT_ROUNDS = 12;
   private static readonly OTP_EXPIRY_MINUTES = 10;
   private static readonly RESEND_COOLDOWN_SECONDS = 60;
   private static readonly MAX_OTP_ATTEMPTS = 5;
 
+  constructor(
+    private readonly userRepository: IUserRepository,
+    private readonly otpRepository: IOtpRepository,
+    private readonly emailService: IEmailService
+  ) {}
 
-  private static generateOtpCode(): string {
-    return crypto.randomInt(100000, 999999).toString();
+  private generateOtpCode(): string {
+    return crypto.randomInt(100000, 1000000).toString();
   }
 
-
-  private static async issueAndSendOtp(email: string): Promise<void> {
-    await Otp.deleteMany({ email });
+  private async issueAndSendOtp(email: string): Promise<void> {
+    await this.otpRepository.deleteByEmail(email);
     const rawOtp = this.generateOtpCode();
     const otpHash = await bcrypt.hash(rawOtp, 10);
+    const expiresAt = new Date(Date.now() + AuthService.OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    const expiresAt = new Date(Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000);
-
-    await Otp.create({
+    await this.otpRepository.create({
       email,
       otpHash,
       attempts: 0,
@@ -34,33 +57,33 @@ export class AuthService {
       lastResentAt: new Date(),
     });
 
-    await EmailService.sendOtpEmail(email, rawOtp);
+    await this.emailService.sendOtpEmail(email, rawOtp);
   }
 
-  public static async register(input: RegisterInput): Promise<{ email: string; message: string }> {
+  public async register(input: RegisterRequestDto): Promise<RegisterResponseDto> {
     const { email, password } = input;
-
-    const existingUser = await User.findOne({ email });
+    const existingUser = await this.userRepository.findByEmail(email);
 
     if (existingUser) {
       if (existingUser.isVerified) {
-        throw new AppError('An account with this email already exists and is verified. Please log in.', 409);
+        throw new ConflictError(
+          ERROR_MESSAGES.EMAIL_ALREADY_EXISTS,
+          ERROR_CODES.EMAIL_ALREADY_EXISTS
+        );
       }
 
-      const passwordHash = await bcrypt.hash(password, this.SALT_ROUNDS);
-      existingUser.passwordHash = passwordHash;
-      await existingUser.save();
-
+      const passwordHash = await bcrypt.hash(password, AuthService.SALT_ROUNDS);
+      await this.userRepository.updatePasswordHash(existingUser.id, passwordHash);
       await this.issueAndSendOtp(email);
 
       return {
         email,
-        message: 'Account pending verification. A new verification code has been sent to your email.',
+        message: SUCCESS_MESSAGES.REGISTER_PENDING_RESENT,
       };
     }
 
-    const passwordHash = await bcrypt.hash(password, this.SALT_ROUNDS);
-    await User.create({
+    const passwordHash = await bcrypt.hash(password, AuthService.SALT_ROUNDS);
+    await this.userRepository.create({
       email,
       passwordHash,
       isVerified: false,
@@ -70,100 +93,114 @@ export class AuthService {
 
     return {
       email,
-      message: 'Registration initiated. Please verify your email with the 6-digit code sent.',
+      message: SUCCESS_MESSAGES.REGISTER_INITIATED,
     };
   }
 
-
-  public static async verifyOtp(input: VerifyOtpInput): Promise<{ user: IUserDocument; token: string }> {
+  public async verifyOtp(input: VerifyOtpRequestDto): Promise<AuthResponseDto> {
     const { email, otp } = input;
+    const otpRecord = await this.otpRepository.findByEmail(email);
 
-    const otpRecord = await Otp.findOne({ email });
     if (!otpRecord) {
-      throw new AppError('No active verification code found for this email. Please request a new one.', 400);
+      throw new BadRequestError(ERROR_MESSAGES.OTP_NOT_FOUND);
     }
 
     if (new Date() > otpRecord.expiresAt) {
-      await Otp.deleteOne({ _id: otpRecord._id });
-      throw new AppError('Verification code has expired. Please request a new code.', 400);
+      await this.otpRepository.deleteById(otpRecord.id);
+      throw new BadRequestError(ERROR_MESSAGES.OTP_EXPIRED);
     }
 
-    if (otpRecord.attempts >= this.MAX_OTP_ATTEMPTS) {
-      await Otp.deleteOne({ _id: otpRecord._id }); // Burn the compromised OTP
-      throw new AppError('Too many failed attempts. This code is now invalid. Please request a new code.', 429);
+    if (otpRecord.attempts >= AuthService.MAX_OTP_ATTEMPTS) {
+      await this.otpRepository.deleteById(otpRecord.id);
+      throw new TooManyRequestsError(ERROR_MESSAGES.OTP_TOO_MANY_ATTEMPTS);
     }
 
     const isMatch = await bcrypt.compare(otp, otpRecord.otpHash);
     if (!isMatch) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-
-      const remaining = this.MAX_OTP_ATTEMPTS - otpRecord.attempts;
-      throw new AppError(`Invalid verification code. You have ${remaining} attempt(s) remaining.`, 400);
+      const updatedOtp = await this.otpRepository.incrementAttempts(otpRecord.id);
+      const currentAttempts = updatedOtp?.attempts ?? otpRecord.attempts + 1;
+      const remaining = Math.max(0, AuthService.MAX_OTP_ATTEMPTS - currentAttempts);
+      throw new BadRequestError(
+        `Invalid verification code. You have ${remaining} attempt(s) remaining.`
+      );
     }
 
-    const user = await User.findOne({ email });
+    const user = await this.userRepository.findByEmail(email);
     if (!user) {
-      throw new AppError('User account not found.', 404);
+      throw new NotFoundError(ERROR_MESSAGES.USER_NOT_FOUND);
     }
 
-    user.isVerified = true;
-    await user.save();
+    const verifiedUser = (await this.userRepository.markVerified(user.id)) ?? {
+      ...user,
+      isVerified: true,
+    };
 
-    await Otp.deleteOne({ _id: otpRecord._id });
+    await this.otpRepository.deleteById(otpRecord.id);
 
-    const token = signToken({ userId: user._id.toString() });
+    const token = signToken({ userId: verifiedUser.id });
 
-    return { user, token };
+    return {
+      user: UserMapper.toResponseDto(verifiedUser),
+      token,
+    };
   }
 
-
-  public static async resendOtp(input: ResendOtpInput): Promise<{ message: string }> {
+  public async resendOtp(input: ResendOtpRequestDto): Promise<ResendOtpResponseDto> {
     const { email } = input;
+    const user = await this.userRepository.findByEmail(email);
 
-    const user = await User.findOne({ email });
     if (!user) {
-      throw new AppError('No account found with this email.', 404);
+      throw new NotFoundError(ERROR_MESSAGES.ACCOUNT_NOT_FOUND_FOR_EMAIL);
     }
 
     if (user.isVerified) {
-      throw new AppError('This account is already verified. Please log in.', 400);
+      throw new BadRequestError(ERROR_MESSAGES.ACCOUNT_ALREADY_VERIFIED);
     }
 
-    const existingOtp = await Otp.findOne({ email });
+    const existingOtp = await this.otpRepository.findByEmail(email);
     if (existingOtp) {
-      const elapsedSeconds = Math.floor((Date.now() - existingOtp.lastResentAt.getTime()) / 1000);
-      if (elapsedSeconds < this.RESEND_COOLDOWN_SECONDS) {
-        const remaining = this.RESEND_COOLDOWN_SECONDS - elapsedSeconds;
-        throw new AppError(`Please wait ${remaining} seconds before requesting a new code.`, 429);
+      const elapsedSeconds = Math.floor(
+        (Date.now() - existingOtp.lastResentAt.getTime()) / 1000
+      );
+      if (elapsedSeconds < AuthService.RESEND_COOLDOWN_SECONDS) {
+        const remaining = AuthService.RESEND_COOLDOWN_SECONDS - elapsedSeconds;
+        throw new TooManyRequestsError(
+          `Please wait ${remaining} seconds before requesting a new code.`
+        );
       }
     }
 
     await this.issueAndSendOtp(email);
 
-    return { message: 'A new verification code has been sent to your email.' };
+    return { message: SUCCESS_MESSAGES.OTP_RESENT };
   }
 
-
-  public static async login(input: LoginInput): Promise<{ user: IUserDocument; token: string }> {
+  public async login(input: LoginRequestDto): Promise<AuthResponseDto> {
     const { email, password } = input;
+    const user = await this.userRepository.findByEmail(email);
 
-    const user = await User.findOne({ email });
     if (!user) {
-      throw new AppError('Invalid email or password', 401);
+      throw new UnauthorizedError(ERROR_MESSAGES.INVALID_CREDENTIALS);
     }
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
-      throw new AppError('Invalid email or password', 401);
+      throw new UnauthorizedError(ERROR_MESSAGES.INVALID_CREDENTIALS);
     }
 
     if (!user.isVerified) {
-      throw new AppError('Please verify your email address before logging in.', 403);
+      throw new ForbiddenError(ERROR_MESSAGES.EMAIL_NOT_VERIFIED);
     }
 
-    const token = signToken({ userId: user._id.toString() });
+    const token = signToken({ userId: user.id });
 
-    return { user, token };
+    return {
+      user: UserMapper.toResponseDto(user),
+      token,
+    };
+  }
+
+  public getProfile(user: UserEntity): UserResponseDto {
+    return UserMapper.toResponseDto(user);
   }
 }

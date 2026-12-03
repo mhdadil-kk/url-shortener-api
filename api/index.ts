@@ -1,20 +1,16 @@
 /// <reference path="../src/types/express.d.ts" />
 import type { Request, Response } from 'express';
 import { app } from '../src/app.js';
+import { isAllowedOrigin } from '../src/config/cors.js';
 import { connectDB } from '../src/lib/db.js';
 
 export default async function handler(req: Request, res: Response): Promise<void> {
   const origin = req.headers.origin as string | undefined;
 
-  // 1. Immediately set CORS headers for web requests
-  if (
-    !origin ||
-    origin.endsWith('.vercel.app') ||
-    origin.includes('localhost') ||
-    origin === 'https://urshortlink.vercel.app'
-  ) {
-    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
     res.setHeader(
       'Access-Control-Allow-Methods',
       'GET,POST,PUT,DELETE,PATCH,OPTIONS'
@@ -25,13 +21,11 @@ export default async function handler(req: Request, res: Response): Promise<void
     );
   }
 
-  // 2. Preflight OPTIONS requests respond immediately with 204 No Content
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
   }
 
-  // 3. Connect to database
   try {
     await connectDB();
   } catch (err) {
@@ -44,7 +38,6 @@ export default async function handler(req: Request, res: Response): Promise<void
     return;
   }
 
-  // 4. Run Express application
   return new Promise<void>((resolve) => {
     res.on('finish', resolve);
     res.on('close', resolve);

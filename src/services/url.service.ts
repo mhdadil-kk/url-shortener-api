@@ -1,33 +1,58 @@
-import { Types } from 'mongoose';
-import { Url, IUrlDocument } from '../models/url.model.js';
+import { ERROR_CODES, ERROR_MESSAGES } from '../constants/messages.js';
+import { CreateUrlRequestDto, UrlResponseDto } from '../dtos/url.dto.js';
+import { IUrlRepository } from '../interfaces/repositories/IUrlRepository.js';
+import { IUrlService } from '../interfaces/services/IUrlService.js';
+import { UrlMapper } from '../mappers/url.mapper.js';
+import { HttpStatusCode } from '../types/http.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ShortCodeCollisionError,
+} from '../utils/app-error.js';
 import { generateShortCode } from '../utils/nanoid.js';
-import { AppError } from '../utils/app-error.js';
+import { normalizeUrl } from '../utils/url-normalizer.js';
 
-export class UrlService {
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
+
+export class UrlService implements IUrlService {
   private static readonly MAX_COLLISION_RETRIES = 5;
 
+  constructor(private readonly urlRepository: IUrlRepository) {}
 
-  public static async createUrl(originalUrl: string, userId: Types.ObjectId): Promise<IUrlDocument> {
+  public async createUrl(input: CreateUrlRequestDto, userId: string): Promise<UrlResponseDto> {
+    const originalUrl = input.originalUrl.trim();
+    const normalizedOriginalUrl = normalizeUrl(originalUrl);
+
+    const existingUrl = await this.urlRepository.findByUserAndNormalizedUrl(
+      userId,
+      normalizedOriginalUrl
+    );
+    if (existingUrl) {
+      throw new ConflictError(
+        ERROR_MESSAGES.URL_ALREADY_EXISTS,
+        ERROR_CODES.URL_ALREADY_EXISTS
+      );
+    }
+
     let attempts = 0;
 
-    while (attempts < this.MAX_COLLISION_RETRIES) {
+    while (attempts < UrlService.MAX_COLLISION_RETRIES) {
       const shortCode = generateShortCode(7);
 
       try {
-        const newUrl = await Url.create({
+        const createdUrl = await this.urlRepository.create({
           originalUrl,
+          normalizedOriginalUrl,
           shortCode,
           userId,
         });
 
-        return newUrl;
+        return UrlMapper.toResponseDto(createdUrl);
       } catch (error: unknown) {
-        if (
-          typeof error === 'object' &&
-          error !== null &&
-          'code' in error &&
-          (error as { code: number }).code === 11000
-        ) {
+        if (error instanceof ShortCodeCollisionError) {
           attempts++;
           continue;
         }
@@ -35,51 +60,57 @@ export class UrlService {
       }
     }
 
-    
-    throw new AppError('Unable to generate unique short code. Please try again.', 500);
-  }
-
-    public static async getUserUrls(userId: Types.ObjectId): Promise<IUrlDocument[]> {
-    return Url.find({ userId }).sort({ createdAt: -1 });
-  }
-
-  public static async getUrlById(urlId: string, userId: Types.ObjectId): Promise<IUrlDocument> {
-    if (!Types.ObjectId.isValid(urlId)) {
-      throw new AppError('Invalid URL ID format', 400);
-    }
-    const url = await Url.findById(urlId);
-    if (!url) {
-      throw new AppError('URL record not found', 404);
-    }
-    if (!url.userId.equals(userId)) {
-      throw new AppError('Forbidden: You do not have permission to view this resource', 403);
-    }
-    return url;
-  }
-
-  public static async deleteUrl(urlId: string, userId: Types.ObjectId): Promise<void> {
-    if (!Types.ObjectId.isValid(urlId)) {
-      throw new AppError('Invalid URL ID format', 400);
-    }
-    const url = await Url.findById(urlId);
-    if (!url) {
-      throw new AppError('URL record not found', 404);
-    }
-    if (!url.userId.equals(userId)) {
-      throw new AppError('Forbidden: You do not have permission to delete this resource', 403);
-    }
-    await Url.findByIdAndDelete(urlId);
-  }
-
-  public static async getOriginalUrlAndTrackClick(shortCode: string): Promise<string> {
-    const url = await Url.findOneAndUpdate(
-      { shortCode },
-      { $inc: { clicks: 1 } },
-      { new: true }
+    throw new AppError(
+      ERROR_MESSAGES.SHORT_CODE_GENERATION_FAILED,
+      HttpStatusCode.INTERNAL_SERVER_ERROR
     );
-    if (!url) {
-      throw new AppError('Short URL not found or has expired', 404);
+  }
+
+  public async getUserUrls(userId: string): Promise<UrlResponseDto[]> {
+    const urls = await this.urlRepository.findByUserId(userId);
+    return UrlMapper.toResponseDtoList(urls);
+  }
+
+  public async getUrlById(urlId: string, userId: string): Promise<UrlResponseDto> {
+    if (!OBJECT_ID_REGEX.test(urlId)) {
+      throw new BadRequestError(ERROR_MESSAGES.INVALID_URL_ID);
     }
+
+    const url = await this.urlRepository.findById(urlId);
+    if (!url) {
+      throw new NotFoundError(ERROR_MESSAGES.URL_NOT_FOUND);
+    }
+
+    if (url.userId !== userId) {
+      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN_VIEW_URL);
+    }
+
+    return UrlMapper.toResponseDto(url);
+  }
+
+  public async deleteUrl(urlId: string, userId: string): Promise<void> {
+    if (!OBJECT_ID_REGEX.test(urlId)) {
+      throw new BadRequestError(ERROR_MESSAGES.INVALID_URL_ID);
+    }
+
+    const url = await this.urlRepository.findById(urlId);
+    if (!url) {
+      throw new NotFoundError(ERROR_MESSAGES.URL_NOT_FOUND);
+    }
+
+    if (url.userId !== userId) {
+      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN_DELETE_URL);
+    }
+
+    await this.urlRepository.deleteById(urlId);
+  }
+
+  public async getOriginalUrlAndTrackClick(shortCode: string): Promise<string> {
+    const url = await this.urlRepository.incrementClicksByShortCode(shortCode);
+    if (!url) {
+      throw new NotFoundError(ERROR_MESSAGES.SHORT_URL_NOT_FOUND);
+    }
+
     return url.originalUrl;
   }
 }

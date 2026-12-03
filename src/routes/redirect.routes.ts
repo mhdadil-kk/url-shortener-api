@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { UrlController } from '../controllers/url.controller.js';
+import { urlController } from '../di/container.js';
 
 export const redirectRouter = Router();
 
-redirectRouter.get('/:shortCode', UrlController.redirectUrl);
+redirectRouter.get('/:shortCode', urlController.redirectUrl);

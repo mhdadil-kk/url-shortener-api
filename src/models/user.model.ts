@@ -44,4 +44,4 @@ const userSchema = new Schema<IUserDocument>(
   }
 );
 
-export const User = model<IUserDocument>('User', userSchema);
+export const UserModel = model<IUserDocument>('User', userSchema);

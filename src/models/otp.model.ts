@@ -1,12 +1,16 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, Document, Types } from 'mongoose';
 
-export interface IOtpDocument extends Document {
+export interface IOtp {
   email: string;
   otpHash: string;
   attempts: number;
   expiresAt: Date;
   lastResentAt: Date;
   createdAt: Date;
+}
+
+export interface IOtpDocument extends IOtp, Document {
+  _id: Types.ObjectId;
 }
 
 const otpSchema = new Schema<IOtpDocument>(
@@ -43,4 +47,4 @@ const otpSchema = new Schema<IOtpDocument>(
 
 otpSchema.index({ createdAt: 1 }, { expireAfterSeconds: 900 });
 
-export const Otp = model<IOtpDocument>('Otp', otpSchema);
+export const OtpModel = model<IOtpDocument>('Otp', otpSchema);
